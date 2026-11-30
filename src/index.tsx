@@ -151,7 +151,7 @@ const service = (...services: S3Service[]) =>
 
 export default definePlugin({
   id: 'storage',
-  version: '1.1.1',
+  version: '1.1.2',
   name: 'Storage',
   description:
     'Keeps the media library’s files in object storage: S3, Cloudflare R2, Supabase Storage, a server of your own, or Vercel Blob.',
