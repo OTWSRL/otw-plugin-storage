@@ -49,7 +49,8 @@ export function chooseDriver(
   if (choice === 'plugin') {
     return added[0] ?? 'No plugin has added a storage driver. Choose another, or install one.'
   }
-  return builtIn[choice] ?? 'Choose where files are kept.'
+  // The choice is a setting's text: only a name the plugin put there is a driver.
+  return Object.hasOwn(builtIn, choice) ? builtIn[choice]! : 'Choose where files are kept.'
 }
 
 /** The path the CMS serves uploads at, from whichever storage is in use. */

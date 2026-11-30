@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { describeUsage } from '../src/admin'
+import { describeUsage } from '../src/admin-screens'
 import {
   createUsageCounter,
   formatSize,

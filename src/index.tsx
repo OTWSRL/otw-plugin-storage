@@ -1,6 +1,6 @@
 import { definePlugin, type AdminIcon, type SettingCondition } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
-import { checkConnection, type CheckResult } from './check'
+import type { CheckResult } from './check'
 import {
   cacheControlFor,
   s3Config,
@@ -8,16 +8,20 @@ import {
   type S3Service,
   type S3Settings,
 } from './config'
-import { createCopyService, type CopyService } from './copy'
+import type { CopyService } from './copy'
 import { chooseDriver, toMediaStorage, type StorageConnection, type StorageDriver } from './drivers'
 import { migrations, TABLES } from './migrations'
-import { s3Connection } from './s3'
-import { createUsageCounter, mediaUsage, parseLimit, type CountedUsage } from './usage'
-import { blobDriver, type BlobSettings } from './vercel-blob'
+import type { CountedUsage } from './usage'
+import type { BlobSettings } from './vercel-blob'
+
+// A site imports this file when it starts, so it holds what's asked for while pages render (a
+// file's address, whether the storage is ready) and the plugin's names. What talks to a storage
+// (the S3 client and its signing, the Vercel Blob driver), the connection test, the copy and the
+// count of the space used are imported inside the functions below, the first time one is used.
 
 export type { CheckResult } from './check'
 export type { StorageConnection, StorageDriver } from './drivers'
-export { StorageError } from './http'
+export { StorageError } from './error'
 export type { MediaUsage } from './usage'
 
 /** Files this large, in bytes, go from the browser straight to storage: under Vercel's 4.5 MB. */
@@ -115,7 +119,8 @@ interface Internals {
   driver(): StorageDriver | string
   active(): boolean
   directFrom(): number | null
-  copy: CopyService
+  /** The copy of the disk's uploads, made the first time it's asked for. */
+  copy(): Promise<CopyService>
   /** Tries the storage out. Without the site's address, uploads from a browser go unchecked. */
   check(siteOrigin: string | null): Promise<CheckResult[]>
 }
@@ -127,6 +132,16 @@ export function internalsOf(service: StorageService): Internals {
   const made = internals.get(service)
   if (!made) throw new Error('The Storage plugin’s service isn’t its own')
   return made
+}
+
+/** Makes a part of the plugin the first time it's asked for. A try that failed is made again. */
+function onFirstUse<T>(make: () => Promise<T>): () => Promise<T> {
+  let made: Promise<T> | undefined
+  return () =>
+    (made ??= make().catch((error: unknown) => {
+      made = undefined
+      throw error
+    }))
 }
 
 const S3: SettingCondition = { setting: 'storage.driver', is: 's3' }
@@ -318,7 +333,7 @@ export default definePlugin({
     for (const table of TABLES) await db.execute(sql.raw(`DROP TABLE IF EXISTS ${table}`))
   },
 
-  setup(cms) {
+  async setup(cms) {
     const env = process.env
     const setting = cms.settings.get
     cms.auth.capability('storage.manage', { label: 'Manage storage and its settings' })
@@ -392,6 +407,7 @@ export default definePlugin({
           : `${bucket.publicUrl}/${bucket.prefix}${key}`,
       async connect(): Promise<StorageConnection> {
         if (typeof bucket === 'string') throw new Error(bucket)
+        const { s3Connection } = await import('./s3')
         return s3Connection(bucket, { fetch, claim })
       },
     }
@@ -403,10 +419,14 @@ export default definePlugin({
       prefix: setting('storage.prefix') ?? '',
       cacheSeconds: CACHE_SECONDS[setting('storage.cache') ?? 'day'] ?? CACHE_SECONDS.day!,
     }
-    const blob = blobDriver(() => blobSettings)
-    const builtIn = { [s3.id]: s3, [blob.id]: blob }
-
     const choice = setting('storage.driver') ?? 's3'
+    const builtIn: Record<string, StorageDriver> = { [s3.id]: s3 }
+    // Only a site that chose Vercel Blob loads its driver; the SDK behind it waits for a file.
+    if (choice === 'vercel-blob') {
+      const { blobDriver } = await import('./vercel-blob')
+      const blob = blobDriver(() => blobSettings)
+      builtIn[blob.id] = blob
+    }
     const isActive = setting('storage.active') === true
     const directChoice = setting('storage.direct_uploads') ?? 'large'
     const minBytes =
@@ -425,23 +445,31 @@ export default definePlugin({
       if (typeof chosen === 'string' || problem) throw new Error(problem ?? '')
       return chosen.connect()
     }
-    const copy = createCopyService({
-      db: () => cms.db,
-      logger: cms.logger,
-      media: cms.media,
-      connect,
-      enqueue: (run) => cms.jobs.enqueue('storage.copy', { run }),
+    const copy = onFirstUse(async () => {
+      const { createCopyService } = await import('./copy')
+      return createCopyService({
+        db: () => cms.db,
+        logger: cms.logger,
+        media: cms.media,
+        connect,
+        enqueue: (run) => cms.jobs.enqueue('storage.copy', { run }),
+      })
     })
     cms.jobs.define('storage.copy', {
       label: 'Copy the disk’s uploads to storage',
-      handler: ({ run }) => copy.work(run),
+      handler: async ({ run }) => (await copy()).work(run),
     })
 
-    const countUsage = createUsageCounter(() => mediaUsage(cms.db))
+    // One counter for the site, so a large library's count is kept between two screens.
+    const usage = onFirstUse(async () => {
+      const { createUsageCounter, mediaUsage, parseLimit } = await import('./usage')
+      return { count: createUsageCounter(() => mediaUsage(cms.db)), parseLimit }
+    })
     const storage: StorageService = {
       async usage() {
+        const { count, parseLimit } = await usage()
         const limit = parseLimit(setting('storage.limit_gb'))
-        return { ...(await countUsage()), limitBytes: limit === 'invalid' ? null : limit }
+        return { ...(await count()), limitBytes: limit === 'invalid' ? null : limit }
       },
       status() {
         const chosen = driver()
@@ -463,6 +491,7 @@ export default definePlugin({
         if (typeof chosen === 'string' || problem) {
           return [{ step: 'Finish the settings', ok: false, detail: problem ?? '' }]
         }
+        const { checkConnection } = await import('./check')
         return checkConnection(chosen, { siteOrigin, fetch })
       },
     })

@@ -300,6 +300,29 @@ describe('a driver another plugin adds', () => {
   })
 })
 
+describe('Vercel Blob, chosen in Settings › Storage', () => {
+  it('is the driver, ready once the store’s token is in the environment', async () => {
+    const settings = { 'storage.active': true, 'storage.driver': 'vercel-blob' }
+    const without = await bootStorage({ settings })
+    expect(without.kernel.service('storage').status()).toEqual({
+      active: true,
+      driver: 'vercel-blob',
+      problem:
+        'Connect a Blob store to the project on Vercel, or set BLOB_READ_WRITE_TOKEN in the site’s environment.',
+    })
+
+    const token = 'vercel_blob_rw_Store1234_test'
+    const ready = await bootStorage({ settings, env: { BLOB_READ_WRITE_TOKEN: token } })
+    expect(ready.kernel.service('storage').status()).toEqual({
+      active: true,
+      driver: 'vercel-blob',
+      problem: null,
+    })
+    // The media library has it as its storage: large files go from the browser straight to it.
+    expect(ready.kernel.directUploads?.minBytes).toBe(DIRECT_FROM_BYTES)
+  })
+})
+
 describe('testing the connection', () => {
   it('passes a bucket that does everything, uploads from the site’s pages included', async () => {
     const { kernel, act } = await bootStorage({ settings: bucketSettings(s3), env: bucketEnv })

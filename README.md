@@ -172,6 +172,26 @@ await cms.services.get('storage').usage() // { items, files, bytes, limitBytes, 
 - An address is checked by its name. A host name that resolves to a private address isn't
   caught: keep `storage.manage` to people you'd trust with that.
 
+## What it costs a site
+
+Measured on sites built from npm with OTW CMS 1.12, once without the plugin and once with it:
+
+| Where                              | Without the plugin | With it       | The difference                |
+| ---------------------------------- | ------------------ | ------------- | ----------------------------- |
+| Browser files of the build         | 1,069,249 B        | 1,069,249 B   | None: the same files          |
+| A site page (HTML)                 | 11,579 B           | 11,579 B      | None                          |
+| The sign-in page (HTML)            | 16,466 B           | 16,466 B      | None                          |
+| Another admin screen (HTML)        | 35,100 B           | 36,158 B      | The menu, 0.2 KB compressed   |
+| Time per request                   | 3.8 to 6.0 ms      | 3.8 to 6.1 ms | Within 0.1 ms: not measurable |
+| Code loaded when the server starts |                    | 20 KB         | The settings and their checks |
+| The server's memory at start       | 42.3 MB            | 42.6 MB       | 0.3 MB                        |
+
+The same switched on or off. The S3 client and its signing (6 KB) load with the first file the
+site stores or serves itself, so a site whose bucket has a public address loads them with the
+first upload. The admin's screens, the count of the space used and the copy (11 KB) load when one
+of the plugin's screens is first opened; the connection test with its first run; Vercel Blob's
+driver only on a site that chose it, and its SDK (1.8 MB) with that site's first file.
+
 ## Deleting its data
 
 **Plugins › Storage › Delete Data** drops its two tables (`storage_copy_runs`, `storage_claims`). Files in the
